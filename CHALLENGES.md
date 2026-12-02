@@ -399,3 +399,32 @@ terms; not tested yet.
   - Windschutzscheibe: correct (A.2.2.1.5), plus one extra sentence about Sturm/Hagel.
   - Marder: now "Nein, ... nicht versichert" instead of "Dazu finde ich nichts". Too strong:
     the documents do not say it is excluded, they just do not mention it.
+
+## 17. "Not covered" without evidence
+
+**Found:** 2026-12-02, with temperature 0 the Marder question got "Nein, ... nicht versichert"
+(see 16).
+
+**What happened:** The documents do not mention Marder at all. The correct answer is "Dazu finde
+ich nichts in den Dokumenten", not "nicht versichert". Saying "not covered" is a claim, and it
+needs evidence: a clause that explicitly excludes the case.
+
+**Ideas to fix:** a rule in the system prompt ("nicht versichert" only with a clause that
+explicitly excludes the case); if that is not enough, a check in code or a second LLM call that
+checks the cited clause.
+
+**History:**
+
+- 2026-12-02, system prompt version 4 with that rule. Tested:
+  - Marder: still "nicht versichert". Worse: it now *invents* an exclusion ("fällt unter den
+    Ausschluss von Schäden durch Wildtiere, die nicht als Haarwild gelten"); no such clause
+    exists. It cites A.2.2.1.6, a real clause that does not exclude anything.
+  - Graffiti: "Dazu finde ich nichts" (the retrieval score was below the threshold, so the
+    model was not even asked).
+  - Grundwasser: correct "Nein" with a real exclusion clause (A 4.5.3). Adds an exception with
+    "A.4.5.5" that was not checked.
+  - Reh: still correct.
+  So the rule alone does not stop the small model. A simple code check ("does the answer cite a
+  clause from the chunks?") would not catch the Marder case either, because A.2.2.1.6 is in the
+  chunks. Next ideas: a second LLM call that checks "does this clause explicitly exclude the
+  case?", or a stronger model (API).
