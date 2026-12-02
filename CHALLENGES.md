@@ -428,3 +428,46 @@ checks the cited clause.
   clause from the chunks?") would not catch the Marder case either, because A.2.2.1.6 is in the
   chunks. Next ideas: a second LLM call that checks "does this clause explicitly exclude the
   case?", or a stronger model (API).
+
+## 18. Token usage and cost: we cannot see where the tokens go
+
+**Found:** 2026-12-02, while looking at the timing of the answers (see 15, 16).
+
+**What happened:** Every answer uses many tokens, but we only see two totals: input tokens and
+output tokens (e.g. 1394-2380 input and 34-354 output tokens per question with the local model).
+We do not know how much of the input is the system prompt, the question, or each of the 5 chunks.
+With the API every token costs money (claude-opus-5-5: $4 per 1M input tokens, $20 per 1M output
+tokens), and with the local model every input token costs time: reading the prompt took 16-29 s,
+more than writing the answer.
+
+**What the input is made of:**
+
+- the system prompt (rules + one example answer)
+- the 5 chunks, each with a line like `[AKB_2015_kfz.pdf, Seite 10]`
+- the wrapper text (`Auszüge aus den Bedingungen:`, `Frage:`)
+- the user's question (the smallest part, e.g. 13 tokens)
+- hidden chat-template tokens that mark where the system and the user message start and end
+
+**What the output is made of:** the answer; with the API also the model's thinking tokens, which
+the user never sees but which are billed as output (output tokens cost 5x more than input).
+
+**Why the input is big (guesses, not measured yet):**
+
+- `TOP_K = 5`: five chunks instead of three.
+- Big chunks: up to 450 tokens each, because a clause is grouped with its children (see 11).
+- Repeated text: every chunk starts with the titles of its parent sections, and in split groups
+  the parent text is repeated in every piece. Two chunks from the same section carry the same
+  header twice.
+- A long system prompt: more rules with every prompt version (v1 → v4) plus the example.
+- German text: long compound words are often split into several tokens.
+- Later, with a chat history (notebook 02), every earlier turn would be sent again and the input
+  would grow with every question.
+
+**Ideas to fix:**
+
+- Monitoring first: show for every answer the tokens per part (system prompt, question, each
+  chunk, wrapper + template) and the total, plus the cost for the API. Each part must be counted
+  with the tokenizer of the model that is used (Qwen and Claude split text differently); the
+  model itself only reports the totals.
+- Then decide with numbers: fewer chunks (`TOP_K`), smaller chunks, a shorter system prompt,
+  no repeated headers, prompt caching for the system prompt with the API.
