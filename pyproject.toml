@@ -1,10 +1,21 @@
 [project]
 name = "my-chatbot-project"
 version = "0.1.0"
-description = "Practice course-assistant chatbot built while learning LLM foundations and embeddings"
+description = "Practice insurance chatbot (RAG over GDV model terms) built while learning LLM foundations and embeddings"
 readme = "README.md"
 authors = [
     { name = "Elham Rouzban", email = "elhamrouzban778@gmail.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "pypdf>=7.2.0",
+    "streamlit>=1.68.0",
+]
+
+[project.scripts]
+ingest = "my_chatbot_project.ingest:main"
+chatbot = "my_chatbot_project.chatbot:main"
+
+[build-system]
+requires = ["uv_build>=0.9.0,<0.14"]
+build-backend = "uv_build"
