@@ -46,10 +46,12 @@ def embedding_scores(question: str, store: dict) -> list[float]:
     return (store["embeddings"] @ embed_query(question)).tolist()
 
 
-def search(question: str, store: dict, method: str = "tfidf") -> list[tuple[float, dict]]:
+def search(
+    question: str, store: dict, method: str = "tfidf", top_k: int = TOP_K
+) -> list[tuple[float, dict]]:
     scores = tfidf_scores(question, store) if method == "tfidf" else embedding_scores(question, store)
     scored = sorted(zip(scores, store["chunks"]), key=lambda pair: pair[0], reverse=True)
-    best = scored[:TOP_K]
+    best = scored[:top_k]
     if not best or best[0][0] < THRESHOLDS[method]:
         return []  # fallback: nothing relevant enough
     return best
