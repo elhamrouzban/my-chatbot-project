@@ -7,6 +7,7 @@ A practice course-assistant chatbot, built step by step while learning LLM found
 ```bash
 uv sync
 uv run chatbot
+uv run streamlit run src/my_chatbot_project/app.py   # chat UI in the browser
 ```
 
 From Stage 1 on, copy `.env.example` to `.env` and add your API key.
