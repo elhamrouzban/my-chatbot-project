@@ -27,7 +27,7 @@ An evaluation set (questions with known answers) will be written later, in the E
 |---|---|---|
 | 1 Extract | Read the text of all PDFs in `data/` and save it (`ingest.py`, pypdf) | - |
 | 2 Chunk | Split the text into small pieces (e.g. one clause each), clean the noise | 02 |
-| 3 Index | Turn every chunk into a vector (TF-IDF first, embeddings / vector store later) | 03 |
+| 3 Index | Turn every chunk into a vector (TF-IDF now, in `data/vector_store.json`; later add dense embeddings and hybrid search = TF-IDF + embeddings) | 03 |
 | 4 Retrieve | Cosine similarity between question and chunks, keep top 3; "I don't know" below a threshold | 04 |
 | 5 Generate | Send question + top-3 chunks to Claude (RAG), show sources | 01 |
 | 6 Evaluate | Golden test set, fallback checks, prompt-injection checks | 05, 06 |
