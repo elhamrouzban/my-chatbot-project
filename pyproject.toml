@@ -1,0 +1,10 @@
+[project]
+name = "my-chatbot-project"
+version = "0.1.0"
+description = "Practice course-assistant chatbot built while learning LLM foundations and embeddings"
+readme = "README.md"
+authors = [
+    { name = "Elham Rouzban", email = "elhamrouzban778@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = []
