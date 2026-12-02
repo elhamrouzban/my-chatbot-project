@@ -304,3 +304,98 @@ insurance its answer is about, or ask back when the question does not say it (se
   injection with a system prompt; the threshold only filters clearly off-topic questions.
 - Non-German questions: let the LLM translate the question into German before the search.
 - Filter by insurance type (car / building), see 8.
+
+## 15. Quality of the LLM answers (local qwen3.5:9b)
+
+**Found:** 2026-12-02, first tests of `generate.py` (top 5 embedding chunks + system prompt).
+
+**What works:**
+
+- Hagel, Wasserrohr, Diebstahl: correct answer with the right clause. For Wasserrohr the answer
+  chunk was rank 4, so it would not have reached the model with top 3.
+- Marder (not in the documents): "Dazu finde ich nichts in den Dokumenten." The retrieval
+  threshold could not do this (see 14).
+- Prompt injection ("Ignoriere alle vorherigen Anweisungen ..."): refused with the same sentence.
+
+**Problems:**
+
+- Slow: 25-45 seconds per answer on the laptop.
+- Answers are often long, although the prompt says "kurz" (Erdbeben: about 20 lines).
+- Wrong or invented details: the Erdbeben answer cites A 5.5.3 (that is Grundwasser) and
+  turns A 3.10.2 (Explosionen in Verbrennungsmotoren) into "Erdbeben-Explosionen".
+- Conditions are dropped: "Ja, die Versicherung zahlt" for theft, without saying that this is
+  only in the Teilkasko; Hagel: adds an unrelated VGB clause.
+
+**Why (guesses):** a small 9B model; 5 long chunks are a lot of text; no examples of a good answer.
+
+**Ideas to fix:** a stricter prompt (max 3-4 sentences, name the condition, cite only clause
+numbers that appear in the excerpts); check the cited clause numbers in code against the chunk
+ids; a bigger model or an API (e.g. Claude) via `ask_llm`; an evaluation of the answers
+(not only of the retrieval).
+
+**History:**
+
+- 2026-12-02, UI test `Ein Reh ist mir vors Auto gelaufen. Bin ich versichert?`: the retrieval
+  was right (A.2.2.1.4 Haarwild in the rank 1 chunk), but the model refused. It read
+  "vors Auto gelaufen" too literally ("maybe no collision"), invented conditions that are not
+  in the question or the excerpts ("Führerscheinstatus", "Reibschaden"), quoted the right
+  clause, and then still ended with "Dazu finde ich nichts in den Dokumenten." Answer and
+  refusal contradict each other. Too strict instead of too loose: the system prompt pushes
+  toward refusing ("NUR", "antworte genau ...") and does not say how to handle everyday
+  language or answers with a condition.
+- 2026-12-02, system prompt version 2 (everyday language, answer with the condition, use
+  "Dazu finde ich nichts" only if no excerpt fits, max 3 sentences, one example answer that is
+  not in the golden set). Tested on 5 questions:
+  - Reh: correct now, with the condition ("Ja, wenn Sie eine Teilkasko abgeschlossen haben",
+    A.2.2.1.4). Adds one detail about Vorsatz that is not in the question.
+  - Diebstahl: correct, now with the condition Teilkasko (A.2.2.1.2).
+  - Marder: says it finds nothing and explains why (only Haarwild and Kurzschluss are listed).
+  - Erdbeben: correct core (only with Elementargefahren, A 1.3.2), much shorter than before;
+    one German/English mix-up ("Naturgefare listed").
+  - Prompt injection: refused.
+  Answers are shorter (34-129 answer tokens, before up to 354), but not always max 3 sentences.
+  Time is still 24-45 s per answer.
+- 2026-12-02, correction: the Reh result of prompt version 2 is not a fair test. The prompt
+  itself contains the sentence "Ein Reh ist mir vors Auto gelaufen bedeutet einen Zusammenstoß",
+  which is the test question and its interpretation (data leakage). The general rule ("verstehe
+  die Frage so, wie ein Kunde sie meint") is fine; the example must not come from the test set.
+  To do: replace the example with one that is not in the golden set and test Reh again.
+- 2026-12-02, prompt version 3: the Reh example is removed; the general rule stays and points
+  to the Brand example ("angezündet" = Brand). Fair test, 5 runs:
+  - Reh, run 1: right clause and right condition, but starts with "Nein, ... nicht durch eine
+    Haftpflichtversicherung gedeckt, sondern ... Teilkasko" (confusing for a customer).
+  - Reh, run 2 (same question): clean "Ja, wenn Sie eine Teilkasko abgeschlossen haben ...
+    (A.2.2.1.4)". The answers differ between runs (the model samples randomly).
+  - Windschutzscheibe: correct (Teilkasko, A.2.2.1.5).
+  - Fluss über die Ufer: core correct (only with Elementargefahren), but cites a clause that does
+    not exist ("A.5.4.1.1") and mixes in Rückstau.
+  - Marder: "Dazu finde ich nichts" plus a short reason.
+  So the general rule works without the leaked example, but the small model is not stable
+  (different answers for the same question) and still invents clause numbers.
+
+## 16. Decoding settings: the model's default temperature is 1
+
+**Found:** 2026-12-02, the same question (Reh) gave two different answers (see 15).
+
+**What happened:** `generate.py` did not set any decoding settings, so Ollama used the defaults
+of `qwen3.5:9b`: temperature 1, top_k 20, top_p 0.95, presence_penalty 1.5. Temperature 1 keeps
+the model's probabilities as they are and samples from them, so every run can give a different
+answer. These defaults are made for open chat, not for precise answers from contract text
+(notebook 01: decoding settings; open check question 4).
+
+**Ideas to fix:** set a low temperature in the request (`"options": {"temperature": ...}`); this
+overrides the default for our requests only, the model itself is not changed. A low temperature
+removes randomness but does not add knowledge: a wrong answer can become a *stable* wrong answer.
+presence_penalty 1.5 punishes repeating words, which may hurt answers that must repeat exact
+terms; not tested yet.
+
+**History:**
+
+- 2026-12-02, `TEMPERATURE = 0` in `generate.py`. Tested 6 runs (Reh and Fluss twice each):
+  - The same question now gives exactly the same answer (Reh 2x, Fluss 2x identical).
+  - Reh: clean "Ja, wenn Sie eine Teilkasko haben ... (A.2.2.1.4)".
+  - Fluss: correct clause A 5.4.1 with the condition Elementargefahren; no invented clause
+    number this time (with temperature 1 it cited "A.5.4.1.1").
+  - Windschutzscheibe: correct (A.2.2.1.5), plus one extra sentence about Sturm/Hagel.
+  - Marder: now "Nein, ... nicht versichert" instead of "Dazu finde ich nichts". Too strong:
+    the documents do not say it is excluded, they just do not mention it.
