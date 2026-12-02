@@ -16,6 +16,7 @@ dependencies = [
 [project.scripts]
 ingest = "my_chatbot_project.ingest:main"
 retrieve = "my_chatbot_project.retrieve:main"
+evaluate = "my_chatbot_project.evaluate:main"
 chatbot = "my_chatbot_project.chatbot:main"
 
 [build-system]
