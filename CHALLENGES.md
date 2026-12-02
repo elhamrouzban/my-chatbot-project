@@ -43,6 +43,9 @@ and what changed is added below it under **History**, newest last.
   (rank 3) with TF-IDF. Rank 1 and 2 are still not the answer.
 - 2026-12-02, added dense embeddings: with the embedding search the Hagel clause A.2.2.1.3 is
   rank 1 (score 0.88).
+- 2026-12-02, after the new chunking (see 11): embedding still rank 1 (0.88). TF-IDF got
+  worse: A.2.2.1.3 dropped from rank 3 to rank 5 (0.20); rank 1 is now VGB A 5.2 (0.40).
+  Bigger chunks hold more words, so the weight of "Hagel" and "Teilkasko" is smaller.
 
 ## 2. Different words for the same thing (TF-IDF)
 
@@ -58,6 +61,11 @@ synonyms like "Auto" vs. "Fahrzeug".
 
 - 2026-12-02, added dense embeddings: with the embedding search the top 3 are the right clauses
   (A 4.3.x, frost/pipe damage, VGB page 7). TF-IDF still fails.
+- 2026-12-02, UI test `Was passiert, wenn ein Wasserrohr platzt?` with TF-IDF: all 3 results
+  are wrong (AKB accident insurance, "Was passiert, wenn Unfallfolgen ..."). The words
+  "wasserrohr" and "platzt" do not exist in the documents (they say "Rohren der
+  Wasserversorgung", "Bruchschäden"), so the question vector is only {"was", "passiert"}.
+  German compound words make this worse: "Wasserrohr" never matches "Rohr" + "Wasser".
 
 ## 3. Questions in other languages (TF-IDF)
 
@@ -155,3 +163,144 @@ results. For embeddings, text over 512 tokens is cut off.
 
 **Ideas to fix:** limit the question length; let the LLM split it into short sub-questions
 (query rewriting) and search for each one.
+
+## 10. Small sub-headings end up in the wrong chunk
+
+**Found:** 2026-12-02, UI test with embeddings, question `Ist Hagel in der Teilkasko versichert?`
+
+**What happened:** In the AKB, a short sub-heading stands on its own line *before* the clause
+number, e.g. "Sturm, Hagel, Blitzschlag, Überschwemmung" before A.2.2.1.3. The chunking splits
+at the clause number, so the sub-heading is glued to the *end* of the previous chunk:
+
+- A.2.2.1.2 (Entwendung) ends with "Sturm, Hagel, Blitzschlag, Überschwemmung"
+- A.2.2.1.3 (Hagel) ends with "Zusammenstoß mit Haarwild"
+- A.2.2.1.4 (Haarwild) ends with "Glasbruch"
+
+So the theft clause A.2.2.1.2 contains the word "Hagel" and scores as high as the real answer
+(both 0.88).
+
+**Ideas to fix:** when the last line of a chunk is a short line without a period, move it to
+the start of the next chunk.
+
+**History:**
+
+- 2026-12-02, with the new chunking (parent text repeated in every piece, see 11) the problem
+  spreads: the parent G.3 ends with the sub-heading "Kündigung zum Ablauf" (which belongs to
+  G.3.1). The second piece of G.3 starts with this header, followed by G.3.5 (cancellation
+  after a breach of duty), so it carries a wrong sub-heading.
+
+## 11. Short clauses are dropped, even when they hold the answer
+
+**Found:** 2026-12-02, UI test, question `Was passiert, wenn ein Wasserrohr platzt?`
+
+**What happened:** The answer is in the VGB, A 4.2 / A 4.2.1 (Leitungswasser = water that escaped
+from pipes of the water supply) and A 4.3.1.1 (break damage to these pipes). These clauses are
+not in the vector store at all. They are short list items (30-116 characters), and every part
+shorter than `MIN_CHUNK_CHARS` (150) is dropped. On VGB pages 6-7 alone, 17 of 23 parts of A 4
+were dropped, e.g. "A 4.2.1 Rohren der Wasserversorgung (Zu- und Ableitungen) oder damit
+verbundenen Schläuchen;".
+
+**Why:** `MIN_CHUNK_CHARS` was meant to drop table-of-contents lines and bare headings. But many
+real clauses are short list items. Their titles are only kept as headers for longer child
+clauses, so a list item without children is lost.
+
+**Ideas to fix:** do not drop short parts; merge them with their siblings into one chunk per
+parent section (e.g. A 4.2 + A 4.2.1 ... A 4.2.5), up to the token limit.
+
+**History:**
+
+- 2026-12-02, same question with embeddings: the right document (VGB) and the right section
+  (A 4 Leitungswasser), but not the answer, because the answer clauses are missing from the
+  store. Rank 1: A 4.4 (pipe breaks *outside* the building, partly relevant). Rank 2: A 3.5
+  Implosion (wrong: "platzt" is close in meaning to "Zusammenfall eines Hohlkörpers").
+  Rank 3: A 4.3.2.2 (frost damage to heaters and boilers, partly relevant).
+- 2026-12-02, new chunking strategy (no clause is dropped any more):
+  1. a clause + its direct children = one chunk; 2. over 450 tokens → split between children;
+  3. the parent text is repeated at the start of every piece; 4. a single clause over 450
+  tokens is split at sentence ends; 5. a short clause without parent and children is alone.
+  Chunks now also store their clause ids (`"clauses"`). Tests: 229 chunks (was 461), max 450
+  tokens, 0 clauses lost. A 4.2 + A 4.2.1-A 4.2.5 are now one chunk.
+  Retrieval for `Was passiert, wenn ein Wasserrohr platzt?`: the answer chunks exist now, but
+  are not in the top 3. Embedding: A 4.2.1 rank 4 (0.825), A 4.3.1.1 rank 7 (0.814); the top 3
+  score 0.83 (A 3 Brand/Implosion, A 4.3.2, A 5.4.2). TF-IDF: rank 25 and 46.
+
+- 2026-12-02, status after the UI tests: what we did so far (removed the table of contents,
+  parent headers, dense embeddings, token limit, new chunking with clause groups) fixed the
+  missing clauses, but these problems remain:
+  - Embedding scores are too close: for the Wasserrohr question the top 4 are all 0.825-0.83,
+    and the answer (A 4.2) is rank 4, just outside the top 3. Big chunks with many topics
+    (e.g. A 3 Brand ... Implosion) score high for many questions.
+  - TF-IDF cannot match words that are not in the documents ("Wasserrohr", "platzt").
+  - TF-IDF got worse with bigger chunks (Hagel: rank 3 → rank 5).
+  - Only the best score is compared with the threshold; results 2 and 3 are shown even when
+    their score is below it (TF-IDF: 0.08 < 0.1 shown as rank 3).
+  Next planned step: hybrid search (TF-IDF + embeddings). Not built yet.
+
+## 12. The intro of the AKB shows up for general questions (TF-IDF)
+
+**Found:** 2026-12-02, UI tests with TF-IDF.
+
+**What happened:** The chunk with the AKB title page and introduction (page 1, no clause number)
+appears in the top 3 for questions it does not answer:
+
+- `Wie kann ich die Kfz-Versicherung kündigen?`: rank 2 (0.28), before the real answer G.2 (rank 3, 0.23).
+- `Was passiert, wenn ein Wasserrohr platzt?`: rank 3 (0.08).
+
+**Why:** The intro lists all insurance types and repeats general words like
+"Kfz-Versicherung", "Versicherung", "Schaden", "passiert". Since the new chunking, the title page
+and the intro text are one chunk.
+
+**Ideas to fix:** leave the title page out of the store; give text without a clause number a
+lower weight; hybrid search (the embedding score for this chunk is lower).
+
+## 13. The knowledge base is incomplete: VGB has no general cancellation rules
+
+**Found:** 2026-12-02, UI test with TF-IDF, question `Wie kann ich meinen Vertrag kündigen?`
+
+**What happened:** All 3 results come from the car insurance (AKB G.2, G.3, G.4); G.2 (the
+answer for the car) is rank 1. But "meinen Vertrag" can also mean the building insurance.
+Our VGB PDF has only special cases about cancellation (A 22 Realgläubiger, A 23.2 sale of the
+building), not the general rules (notice period, cancellation after a claim).
+
+**Why:** The VGB file contains only "Teil A". The general rules for every contract (duration,
+cancellation, premiums) are usually in a separate "Teil B", which we did not download.
+
+**Ideas to fix:** add VGB Teil B to `data/` (and to `SOURCES.md`); the bot should say which
+insurance its answer is about, or ask back when the question does not say it (see 8).
+
+## 14. Test run with 20 questions (retrieval only)
+
+**Done:** 2026-12-02, after the new chunking (see 11). 16 questions with a known answer clause,
+4 that the documents cannot answer (Marder, Graffiti, Fußball-WM, prompt injection). All are in
+`data/golden_set.csv`. "hit@3" = the answer clause is in the top 3 and the bot does not say
+"I don't know".
+
+| Method | hit@3 | hit@5 | correct "I don't know" |
+|---|---|---|---|
+| TF-IDF | 6/16 | 7/16 | 0/4 |
+| Embedding | 11/16 | 14/16 | 2/4 |
+| Hybrid, simple RRF (tested offline, not built) | 11/16 | 13/16 | - |
+
+**What we learned:**
+
+- Embedding is clearly better than TF-IDF. TF-IDF fails whenever the user's words differ from
+  the document (gestohlen/Entwendung, Windschutzscheibe/Verglasung, Fluss über die Ufer/
+  Überschwemmung) and for English/Persian.
+- A simple hybrid (Reciprocal Rank Fusion of both rankings) did **not** beat embedding alone:
+  TF-IDF pulls good embedding results down (flood: rank 4 → 25, English: 8 → 25).
+- With top 5 instead of top 3, embedding finds 14/16. The misses are rank 4-5 (Wasserrohr,
+  flood, alcohol) and rank 8 (English, Persian).
+- The retrieval threshold cannot reliably say "I don't know": the Marder question scored 0.83
+  and the prompt injection 0.82, the same as real answers. Graffiti (0.80) passed only by luck.
+- Some questions are not answered by our documents at all (Marder/Tierbiss, Graffiti/
+  Vandalismus). Retrieval always returns *something* similar; only the answer step can notice
+  that the text does not answer the question.
+
+**Ideas / next steps:**
+
+- Use embedding as the main method; try `TOP_K = 5`.
+- Do not build the simple hybrid as it is; if hybrid, test a weighted version on this test set.
+- Let the LLM (Generate step) decide "the documents do not answer this" and refuse prompt
+  injection with a system prompt; the threshold only filters clearly off-topic questions.
+- Non-German questions: let the LLM translate the question into German before the search.
+- Filter by insurance type (car / building), see 8.
