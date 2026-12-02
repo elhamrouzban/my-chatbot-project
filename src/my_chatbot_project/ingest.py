@@ -5,8 +5,13 @@ Run it with:  uv run ingest
 Steps:
 1. Extract - read the text of every page of every PDF
 2. Clean   - remove page-header lines and join words split by a hyphen
-3. Chunk   - split the text into clauses (e.g. "A.2.1.1 ..." or "A 4.3.1 ..."), add the parent
-             titles in front, and split long clauses at sentence ends (max 450 tokens)
+3. Chunk   - split the text into clauses (e.g. "A.2.1.1 ..." or "A 4.3.1 ...") and group them:
+             1. a clause + its direct children = one chunk
+             2. if that is over 450 tokens, split the group between children
+             3. the parent text is repeated at the start of every chunk of the group
+             4. a single clause over 450 tokens is split at sentence ends
+             5. a short clause without parent and children is stored alone
+             Every chunk starts with the titles of its parent sections.
 4. Index   - turn every chunk into two vectors:
              a sparse TF-IDF vector (notebook 03) and a dense embedding (embeddings.py)
 5. Save    - chunks + TF-IDF vectors  -> data/vector_store.json
@@ -38,7 +43,9 @@ TOC_PAGES = {
     "AKB_2015_kfz.pdf": {2, 3, 4, 5},
     "VGB_2022_wohngebaeude.pdf": {2, 3},
 }
-MIN_CHUNK_CHARS = 150  # shorter pieces are headings or table-of-contents lines
+# A parent clause up to this length (title + lead-in sentence) is repeated in full in the
+# header of its children; a longer one only with its title line.
+MAX_HEADER_CHARS = 250
 # The embedding model reads at most 512 tokens; longer text is cut off silently.
 # So a chunk (headers + text + "passage: ") may have at most 450 tokens of the e5 tokenizer.
 MAX_CHUNK_TOKENS = 450
@@ -108,42 +115,121 @@ def parent_ids(clause_id: str) -> list[str]:
     return [".".join(parts[:i]) for i in range(first, len(parts))]
 
 
-def chunk_document(pdf_path: Path) -> list[dict]:
-    chunks = []
-    titles = {}  # clause id -> its title line, e.g. "A.2.2.1" -> "A.2.2.1 Welche ... Teilkasko versichert?"
-    current_id = ""  # the last clause we saw (a clause can continue on the next page)
-
+def parse_clauses(pdf_path: Path) -> list[dict]:
+    """All clauses of a PDF in order: {"id": "A 4.2.1", "page": 6, "text": "..."}.
+    Text without a clause number at the top of a page continues the clause before it."""
+    clauses = []
     for page_number, page_text in enumerate(extract_pages(pdf_path), start=1):
         if page_number in TOC_PAGES.get(pdf_path.name, set()):
             continue
         for part in CLAUSE_START.split(clean(page_text)):
             part = part.strip()
+            if not part:
+                continue
             match = CLAUSE_ID.match(part)
             if match:
-                current_id = match.group(1)
-                titles[current_id] = part.splitlines()[0].strip()
-                own_title_in_text = True
+                clauses.append({"id": match.group(1), "page": page_number, "text": part})
+            elif clauses:
+                clauses[-1]["text"] += "\n" + part  # continuation from the previous page
             else:
-                own_title_in_text = False  # continuation of the clause from the previous page
+                clauses.append({"id": "", "page": page_number, "text": part})  # intro, no number
+    return clauses
 
-            if len(part) < MIN_CHUNK_CHARS:
-                continue  # too short to be a chunk, but its title is kept in `titles`
 
-            # Contextual chunk header: the titles of the parent sections.
-            header_ids = parent_ids(current_id) if current_id else []
-            header = [titles[i] for i in header_ids if i in titles]
+def ids_with_children(clauses: list[dict]) -> set[str]:
+    return {parent_ids(c["id"])[-1] for c in clauses if c["id"] and parent_ids(c["id"])}
 
-            # Pieces after the first one also get the clause's own title.
-            # The token limit is checked with this longest prefix, so every piece fits.
-            own_title = [titles[current_id]] if current_id else []
-            prefix = "\n".join(header + own_title)
 
-            for n, piece in enumerate(split_by_tokens(prefix, part)):
-                lines = list(header)
-                if own_title and (n > 0 or not own_title_in_text):
-                    lines += own_title  # the piece does not start with its own title
-                text = "\n".join(lines + [piece])
-                chunks.append({"source": pdf_path.name, "page": page_number, "text": text})
+def group_clauses(clauses: list[dict]) -> list[tuple[str, list[dict]]]:
+    """Rule 1: a clause and its direct children form one group.
+    A clause with children starts its own group; a clause without children joins the group
+    of its direct parent. Rule 5: a clause without parent and without children is alone."""
+    has_children = ids_with_children(clauses)
+
+    def group_key(clause: dict) -> str:
+        if clause["id"] in has_children or not clause["id"] or not parent_ids(clause["id"]):
+            return clause["id"]
+        return parent_ids(clause["id"])[-1]
+
+    groups = []
+    for clause in clauses:
+        key = group_key(clause)
+        if groups and groups[-1][0] == key:
+            groups[-1][1].append(clause)
+        else:
+            groups.append((key, [clause]))
+    return groups
+
+
+def chunk_document(pdf_path: Path) -> list[dict]:
+    clauses = parse_clauses(pdf_path)
+    text_of = {c["id"]: c["text"] for c in clauses if c["id"]}
+    has_children = ids_with_children(clauses)
+
+    def header_line(clause_id: str) -> str:
+        """A short parent (title + lead-in sentence) is used in full, a long one by its title."""
+        text = text_of[clause_id]
+        return text if len(text) <= MAX_HEADER_CHARS else text.splitlines()[0].strip()
+
+    chunks = []
+    for key, group in group_clauses(clauses):
+        parent_is_in_group = bool(key) and group[0]["id"] == key
+        children = group[1:] if parent_is_in_group else group
+
+        # A short parent whose children are all in other groups: its text is already
+        # in the header of those groups, so it needs no chunk of its own.
+        if (parent_is_in_group and not children and key in has_children
+                and len(group[0]["text"]) <= MAX_HEADER_CHARS):
+            continue
+
+        # Contextual header: the parent sections above this group.
+        header_ids = parent_ids(key) if key else []
+        if key and not parent_is_in_group and key in text_of:
+            header_ids.append(key)
+        header = [header_line(i) for i in header_ids if i in text_of]
+
+        # Rule 3: the parent's text is repeated at the start of every chunk of the group.
+        items = list(children)
+        if parent_is_in_group:
+            parent = group[0]
+            if children and fits("\n".join(header + [parent["text"]]), "x" * 200):
+                header.append(parent["text"])
+            else:  # the parent is long (or alone): treat it like a normal item
+                items.insert(0, parent)
+                if children:
+                    header.append(parent["text"].splitlines()[0].strip())
+        prefix = "\n".join(header)
+
+        # Rule 2: pack whole clauses until the token limit is reached.
+        # Rule 4: a clause that alone is too long is split at sentence ends.
+        pieces = []  # (page, ids, text)
+        current = []
+        for item in items:
+            if current and fits(prefix, "\n".join(c["text"] for c in current + [item])):
+                current.append(item)
+                continue
+            if current:
+                pieces.append(current)
+                current = []
+            if fits(prefix, item["text"]):
+                current = [item]
+            else:
+                for part in split_by_tokens(prefix, item["text"]):
+                    pieces.append([{**item, "text": part}])
+        if current:
+            pieces.append(current)
+
+        for piece in pieces:
+            ids = [c["id"] for c in piece if c["id"]]
+            if parent_is_in_group and key not in ids:
+                ids.insert(0, key)
+            body = "\n".join(c["text"] for c in piece)
+            chunks.append({
+                "source": pdf_path.name,
+                "page": piece[0]["page"],
+                "clauses": ids,
+                "text": (prefix + "\n" + body).strip(),
+            })
     return chunks
 
 
