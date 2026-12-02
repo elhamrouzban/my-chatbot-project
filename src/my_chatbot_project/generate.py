@@ -7,21 +7,27 @@ Steps:
 2. Build the prompt: system prompt (rules) + chunks + question
 3. Send it to the LLM and return its answer together with the chunks (the sources)
 
-The LLM runs locally: qwen3.5:9b on an Ollama server (`ollama serve`, http://localhost:11434).
-Only `ask_llm` talks to the model. To switch to an API later (e.g. Claude), replace that
-one function; the rest stays the same.
+Two models, same prompt and same chunks (only `ask_llm` differs):
+- "local": qwen3.5:9b on an Ollama server (`ollama serve`, http://localhost:11434), free
+- "api":   Claude (claude-opus-5-5) via the Anthropic API, needs ANTHROPIC_API_KEY in .env, costs money
+
+Run with the API:  uv run generate --api "Ist Hagel in der Teilkasko versichert?"
 """
 
 import json
+import os
 import sys
 import time
 import urllib.request
 
+import anthropic
+from dotenv import load_dotenv
+
 from my_chatbot_project.retrieve import load_store, search
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "qwen3.5:9b"
-TEMPERATURE = 0  # precise, repeatable answers (the model's default is 1, see CHALLENGES 16)
+MODELS = {"local": "qwen3.5:9b", "api": "claude-opus-5-5"}
+TEMPERATURE = 0  # local model only: precise, repeatable answers (its default is 1, see CHALLENGES 16)
 TOP_K = 5  # more than in retrieve.py: the answer is often at rank 4 or 5 (see CHALLENGES 14)
 METHOD = "embedding"
 NOT_FOUND = "Dazu finde ich nichts in den Dokumenten."
@@ -65,11 +71,10 @@ def build_user_message(question: str, chunks: list[tuple[float, dict]]) -> str:
     return f"Auszüge aus den Bedingungen:\n\n{excerpts}\n\nFrage: {question}"
 
 
-def ask_llm(system: str, user: str) -> tuple[str, dict]:
-    """The only place that talks to the model (Ollama chat API).
-    Returns the answer and the timing that Ollama measured (in seconds)."""
+def ask_local(system: str, user: str) -> tuple[str, dict]:
+    """Local model (Ollama chat API). Returns the answer and the timing Ollama measured."""
     body = {
-        "model": MODEL,
+        "model": MODELS["local"],
         "stream": False,
         "think": False,  # no long "thinking" text, just the answer
         # Overrides the model's default (temperature 1) for this request only:
@@ -93,13 +98,47 @@ def ask_llm(system: str, user: str) -> tuple[str, dict]:
     return data["message"]["content"].strip(), timing
 
 
-def generate(question: str, store: dict) -> tuple[str, list[tuple[float, dict]], dict]:
+def ask_api(system: str, user: str) -> tuple[str, dict]:
+    """Claude via the Anthropic API. The key is read from .env and never printed.
+    No temperature here: this model does not accept it (the API returns an error)."""
+    load_dotenv()
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return "No API key: add ANTHROPIC_API_KEY=... to the .env file.", {}
+    start = time.perf_counter()
+    response = anthropic.Anthropic().beta.messages.create(
+        model=MODELS["api"],
+        max_tokens=16000,
+        system=system,
+        messages=[{"role": "user", "content": user}],
+        output_config={"effort": "low"},  # short answers from given text need little thinking
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",  # if this model refuses, the API retries with another model
+    )
+    timing = {
+        "api_call": time.perf_counter() - start,
+        "prompt_tokens": response.usage.input_tokens,
+        "answer_tokens": response.usage.output_tokens,  # includes the model's thinking
+    }
+    if response.stop_reason == "refusal":
+        return "The API model refused to answer this question.", timing
+    answer = "".join(block.text for block in response.content if block.type == "text")
+    return answer.strip(), timing
+
+
+def ask_llm(system: str, user: str, model: str) -> tuple[str, dict]:
+    """The only place that talks to a model. model = "local" or "api"."""
+    return ask_api(system, user) if model == "api" else ask_local(system, user)
+
+
+def generate(
+    question: str, store: dict, model: str = "local"
+) -> tuple[str, list[tuple[float, dict]], dict]:
     """Returns (answer, chunks used as sources, timing in seconds)."""
     start = time.perf_counter()
     chunks = search(question, store, METHOD, top_k=TOP_K)
     timing = {"retrieve": time.perf_counter() - start}
     if chunks:
-        answer, llm_timing = ask_llm(SYSTEM_PROMPT, build_user_message(question, chunks))
+        answer, llm_timing = ask_llm(SYSTEM_PROMPT, build_user_message(question, chunks), model)
         timing.update(llm_timing)
     else:  # below the threshold: no need to ask the model
         answer = NOT_FOUND
@@ -115,12 +154,19 @@ def format_timing(t: dict) -> str:
             text += f", load model {t['load']:.1f} s"
         text += (f", read prompt {t['read_prompt']:.1f} s ({t['prompt_tokens']} tokens)"
                  f", write answer {t['write_answer']:.1f} s ({t['answer_tokens']} tokens)")
+    elif "api_call" in t:
+        text += (f", API call {t['api_call']:.1f} s"
+                 f" ({t['prompt_tokens']} tokens in, {t['answer_tokens']} tokens out)")
     return text
 
 
 def main() -> None:
-    question = " ".join(sys.argv[1:]) or input("Question: ")
-    answer, chunks, timing = generate(question, load_store())
+    args = sys.argv[1:]
+    model = "local"
+    if args and args[0] == "--api":
+        model, args = "api", args[1:]
+    question = " ".join(args) or input("Question: ")
+    answer, chunks, timing = generate(question, load_store(), model)
     print(answer)
     print("\n" + format_timing(timing))
     if chunks:
