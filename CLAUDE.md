@@ -4,32 +4,37 @@ Practice chatbot built while learning the neue fische MLE course
 (week 23: LLM foundations & embeddings). The course repo is at
 `../screen-shots/w23/mle-llms-foundations-embeddings` (notebooks 01–06, `retrieval_helpers.py`).
 
-The bot is a **course assistant**: it answers questions about the course using
-`data/course_catalog.csv` (72 lessons) as its knowledge base.
-`data/support_questions.csv` (140 labeled questions) is for evaluation.
+The bot is an **insurance assistant**: it answers questions about insurance terms using
+the GDV model terms (PDFs in `data/`, sources in `data/SOURCES.md`) as its knowledge base.
+An evaluation set (questions with known answers) will be written later, in the Evaluate step.
 
 # How to work with me
 
-- I am learning. Do NOT write the full solution for me: guide me with hints, explain, and review my code.
-  Only write code when I explicitly ask for it.
-- Explain concepts in Persian (keep technical terms in English).
+- We build this together: I (the user) decide what to build next; Claude writes the code.
+  Writing code myself is not the goal. Understanding the steps and the architecture is.
+- For every step, explain briefly: what the step does, why it is needed, where it sits in the
+  pipeline, and what the new code does. Show the result of running it.
+- Do not end replies with homework, "now it's your turn", or quiz questions.
+- Explain in Persian (technical terms may stay in English inside sentences). Keep the text
+  right-to-left friendly: every line starts with a Persian word; code and commands go in code blocks.
 - Link explanations back to the course notebooks (tokens, context window, TF-IDF, cosine similarity,
   threshold/fallback, RAG, evaluation).
 - Keep the code simple and readable; prefer plain Python over libraries until a stage needs one.
 
-# Roadmap
+# Roadmap (pipeline)
 
-| Stage | Goal | Notebooks |
+| Step | Goal | Notebooks |
 |---|---|---|
-| 0 | Retrieval-only bot, no LLM: return the best-matching lesson, or "I don't know" below a threshold | 03, 04 |
-| 1 | Chat loop with an LLM API: system prompt, message history | 01 |
-| 2 | Count tokens and cost per turn, trim old history | 02 |
-| 3 | RAG: put the top-3 retrieved lessons into the prompt | 03, 04 |
-| 4 | Fallback, golden test set, prompt-injection checks | 05, 06 |
+| 1 Extract | Read the text of all PDFs in `data/` and save it (`ingest.py`, pypdf) | - |
+| 2 Chunk | Split the text into small pieces (e.g. one clause each), clean the noise | 02 |
+| 3 Index | Turn every chunk into a vector (TF-IDF first, embeddings / vector store later) | 03 |
+| 4 Retrieve | Cosine similarity between question and chunks, keep top 3; "I don't know" below a threshold | 04 |
+| 5 Generate | Send question + top-3 chunks to Claude (RAG), show sources | 01 |
+| 6 Evaluate | Golden test set, fallback checks, prompt-injection checks | 05, 06 |
 
 # Current stage
 
-Stage 0: retrieval-only bot, no LLM. Work happens in `chatbot.py`.
+Project switched to an insurance chatbot (RAG over GDV model terms in `data/`, sources in `data/SOURCES.md`). Code lives in `src/my_chatbot_project/`. Current step: Extract — `ingest.py` (`uv run ingest`) already reads all pages of all PDFs; next: save the extracted text.
 
 # Handoff from the course chat (2026-12-02)
 
