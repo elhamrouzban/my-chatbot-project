@@ -13,7 +13,7 @@ From Stage 1 on, copy `.env.example` to `.env` and add your API key.
 
 ## Data
 
-- `data/course_catalog.csv`: 72 course lessons (the bot's knowledge base)
-- `data/support_questions.csv`: 140 labeled questions for evaluation
+- `data/*.pdf`: GDV model insurance terms (the bot's knowledge base)
+- `data/SOURCES.md`: where each document comes from
 
 See `CLAUDE.md` for the roadmap and the current stage.
