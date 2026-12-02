@@ -7,19 +7,40 @@ from pathlib import Path
 
 import streamlit as st
 
+from my_chatbot_project.ingest import STORE_PATH
+from my_chatbot_project.retrieve import load_store, search
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data"
 
 
-def answer(question: str) -> str:
-    """The bot's brain. For now it only echoes; later it will do retrieval + Claude (RAG)."""
-    return f"(Bot not built yet) You asked: {question}"
+@st.cache_resource
+def get_store(last_modified: float) -> dict:
+    """Load the vector store once, and again only when the file changes (new `uv run ingest`)."""
+    return load_store()
+
+
+def answer(question: str, method: str) -> str:
+    """For now: show the top-3 retrieved chunks. Later: send them to Claude (RAG)."""
+    results = search(question, get_store(STORE_PATH.stat().st_mtime), method)
+    if not results:
+        return "I don't know: no part of the documents matches this question."
+
+    parts = []
+    for score, chunk in results:
+        parts.append(f"**[{score:.2f}] {chunk['source']}, page {chunk['page']}**\n\n{chunk['text']}")
+    return "\n\n---\n\n".join(parts)
 
 
 st.set_page_config(page_title="My Insurance Chatbot", page_icon="🛡️")
 st.title("🛡️ Ask me :)")
 
 with st.sidebar:
+    method = st.radio(
+        "Search method",
+        ["tfidf", "embedding"],
+        format_func={"tfidf": "TF-IDF (exact words)", "embedding": "Embedding (meaning)"}.get,
+    )
     st.header("Documents (evidence)")
     for pdf in sorted(DATA_DIR.glob("*.pdf")):
         st.write("📄", pdf.name)
@@ -38,7 +59,7 @@ if question := st.chat_input("Ask a question about your insurance..."):
     with st.chat_message("user"):
         st.markdown(question)
 
-    reply = answer(question)
+    reply = answer(question, method)
     st.session_state.messages.append({"role": "assistant", "content": reply})
     with st.chat_message("assistant"):
         st.markdown(reply)
