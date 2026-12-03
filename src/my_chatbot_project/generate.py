@@ -19,14 +19,20 @@ import os
 import sys
 import time
 import urllib.request
+from functools import lru_cache
 
 import anthropic
 from dotenv import load_dotenv
+from transformers import AutoTokenizer
 
 from my_chatbot_project.retrieve import load_store, search
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODELS = {"local": "qwen3.5:9b", "api": "claude-opus-5-5"}
+# Token monitoring: each part of the prompt is counted with the Qwen tokenizer (only the
+# tokenizer files are downloaded, not the model). The model itself reports only the totals.
+QWEN_TOKENIZER = "Qwen/Qwen3.5-9B"
+PRICE_PER_MILLION = {"api": (4.00, 20.00)}  # claude-opus-5-5, USD per 1M input / output tokens
 TEMPERATURE = 0  # local model only: precise, repeatable answers (its default is 1, see CHALLENGES 16)
 TOP_K = 5  # more than in retrieve.py: the answer is often at rank 4 or 5 (see CHALLENGES 14)
 METHOD = "embedding"
@@ -64,10 +70,12 @@ Antwort: Ja, wenn Sie eine Teilkasko haben: Brand ist dort versichert (A.2.2.1.1
 AKB_2015_kfz.pdf). Schmor- und Sengschäden gelten nicht als Brand."""
 
 
+def format_chunk(chunk: dict) -> str:
+    return f"[{chunk['source']}, Seite {chunk['page']}]\n{chunk['text']}"
+
+
 def build_user_message(question: str, chunks: list[tuple[float, dict]]) -> str:
-    excerpts = "\n\n".join(
-        f"[{chunk['source']}, Seite {chunk['page']}]\n{chunk['text']}" for _, chunk in chunks
-    )
+    excerpts = "\n\n".join(format_chunk(chunk) for _, chunk in chunks)
     return f"Auszüge aus den Bedingungen:\n\n{excerpts}\n\nFrage: {question}"
 
 
@@ -160,6 +168,44 @@ def format_timing(t: dict) -> str:
     return text
 
 
+@lru_cache(maxsize=1)
+def get_tokenizer():
+    return AutoTokenizer.from_pretrained(QWEN_TOKENIZER)
+
+
+def count_tokens(text: str) -> int:
+    return len(get_tokenizer()(text, add_special_tokens=False)["input_ids"])
+
+
+def format_token_usage(question: str, chunks: list[tuple[float, dict]], timing: dict, model: str) -> str:
+    """A markdown table: tokens per part of the input, the output, the total and the cost."""
+    if not chunks or "prompt_tokens" not in timing:
+        return ""  # the model was not asked
+    rows = [("System prompt", count_tokens(SYSTEM_PROMPT)), ("Question", count_tokens(question))]
+    for i, (_, chunk) in enumerate(chunks, 1):
+        first_clause = chunk["clauses"][0] if chunk["clauses"] else "intro"
+        label = f"Chunk {i}: {chunk['source']}, page {chunk['page']}, {first_clause}"
+        rows.append((label, count_tokens(format_chunk(chunk))))
+    input_total = timing["prompt_tokens"]  # exact, reported by the model
+    rows.append(("Rest: wrapper text + chat template", input_total - sum(n for _, n in rows)))
+
+    output = timing["answer_tokens"]
+    table = ["| Part | Tokens |", "|---|---:|"] + [f"| {name} | {n} |" for name, n in rows]
+    table += [
+        f"| **Input total** | **{input_total}** |",
+        f"| Output ({'answer + thinking' if model == 'api' else 'answer'}) | {output} |",
+        f"| **Total** | **{input_total + output}** |",
+    ]
+    if model == "api":
+        price_in, price_out = PRICE_PER_MILLION["api"]
+        cost = f"${(input_total * price_in + output * price_out) / 1_000_000:.4f}"
+        note = ("Totals are exact (from the API). Parts are counted with the Qwen tokenizer, "
+                "so for Claude they are approximate and the rest can be off.")
+    else:
+        cost, note = "$0 (local model)", "Totals are exact (from Ollama); parts counted with the Qwen tokenizer."
+    return "**Token usage**\n\n" + "\n".join(table) + f"\n\nCost: {cost}. {note}"
+
+
 def main() -> None:
     args = sys.argv[1:]
     model = "local"
@@ -169,6 +215,7 @@ def main() -> None:
     answer, chunks, timing = generate(question, load_store(), model)
     print(answer)
     print("\n" + format_timing(timing))
+    print("\n" + format_token_usage(question, chunks, timing, model))
     if chunks:
         print("\nSources:")
         for score, chunk in chunks:

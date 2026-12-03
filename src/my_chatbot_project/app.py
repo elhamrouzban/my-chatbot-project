@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from my_chatbot_project.generate import MODELS, format_timing, generate
+from my_chatbot_project.generate import MODELS, format_timing, format_token_usage, generate
 from my_chatbot_project.ingest import STORE_PATH
 from my_chatbot_project.retrieve import load_store, search
 
@@ -33,6 +33,7 @@ def answer(question: str, mode: str, model: str) -> str:
             )
             reply += f"\n\n**Sources (retrieved chunks):**\n{sources}"
         reply += f"\n\n⏱️ {format_timing(timing)}"
+        reply += "\n\n" + format_token_usage(question, chunks, timing, model)
         return reply
 
     # Search only: show the top-3 retrieved chunks (to test the retrieval)
