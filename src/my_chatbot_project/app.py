@@ -51,16 +51,18 @@ st.title("🛡️ Ask me :)")
 
 with st.sidebar:
     mode = st.radio(
-        "Mode",
+        "What should the bot do?",
         ["answer", "embedding", "tfidf"],
         format_func={
-            "answer": "Answer (RAG with an LLM)",
-            "embedding": "Search only: Embedding (meaning)",
-            "tfidf": "Search only: TF-IDF (exact words)",
+            "answer": "Search + answer with an LLM (RAG)",
+            "embedding": "Search only, by meaning (Embedding)",
+            "tfidf": "Search only, by exact words (TF-IDF)",
         }.get,
+        help="Search only: shows the raw chunks the search finds, without an LLM. "
+        "Useful to test the search method.",
     )
     model = st.radio(
-        "Model (for Answer)",
+        "LLM that writes the answer",
         ["local", "api"],
         format_func={
             "local": f"Local: {MODELS['local']} (free, slow)",
